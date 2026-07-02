@@ -33,12 +33,12 @@ const reverseGeocode = async (lat, lon) => {
       const country = data.countryName || '';
       if (city && country) return `${city}, ${country}`;
       if (city) return city;
-      return `Координати: ${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+      return 'Київ, Україна';
     }
   } catch (e) {
     console.error('Reverse geocode error:', e);
   }
-  return `Координати: ${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+  return 'Київ, Україна';
 };
 
 function App() {
@@ -173,13 +173,36 @@ function App() {
       });
       if (response.ok) {
         const data = await response.json();
-        setUser(data);
         
         if (data.location && data.location.lat !== undefined) {
-          setActiveCityName(data.location.name || 'Ваша основна локація');
+          let cityName = data.location.name;
+          if (!cityName) {
+            cityName = await reverseGeocode(data.location.lat, data.location.lon);
+            // Auto update database with the resolved name so we heal old records
+            fetch(`${BACKEND_URL}/auth/location`, {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+              },
+              body: JSON.stringify({
+                location: {
+                  lat: data.location.lat,
+                  lon: data.location.lon,
+                  name: cityName
+                }
+              })
+            }).catch(err => console.error("Auto update location name failed", err));
+            
+            data.location.name = cityName;
+          }
+          
+          setUser(data);
+          setActiveCityName(cityName);
           setActiveCoords({ lat: data.location.lat, lon: data.location.lon });
           setIsHomeLocation(true);
         } else {
+          setUser(data);
           loadGuestWeather();
         }
       } else {
@@ -423,12 +446,7 @@ function App() {
   // Extract clean city name from user location (e.g. "Київ, Україна" -> "Київ")
   const getCleanHomeCityName = () => {
     if (!user || !user.location) return 'Київ';
-    if (!user.location.name) {
-      if (user.location.lat !== undefined && user.location.lon !== undefined) {
-        return `Координати: ${user.location.lat.toFixed(2)}, ${user.location.lon.toFixed(2)}`;
-      }
-      return 'Київ';
-    }
+    if (!user.location.name) return 'Моє місто';
     return user.location.name.split(',')[0].trim();
   };
 
@@ -651,7 +669,7 @@ function App() {
             <button className="btn-modal-close" onClick={() => setShowAuthModal(false)}>✕</button>
             <h2>{authMode === 'login' ? 'Вхід у систему' : 'Реєстрація'}</h2>
             <p className="auth-subtitle">
-              {authMode === 'login' ? 'Увійдіть, щоб синхронізувати вашу основну локацію' : 'Створіть акаунт та закріпіть вашу локацію'}
+              {authMode === 'login' ? 'Увійдіть, щоб переглянути погоду у вашому місті' : 'Створіть акаунт, щоб зберегти ваше місто'}
             </p>
 
             <form onSubmit={handleAuth} className="auth-form">
@@ -686,16 +704,14 @@ function App() {
                     onClick={detectGpsLocation}
                     className={`btn-gps ${gpsStatus}`}
                   >
-                    {gpsStatus === 'idle' && '📍 Визначити мою GPS локацію'}
-                    {gpsStatus === 'detecting' && '🔄 Визначення координат...'}
-                    {gpsStatus === 'success' && '✅ Локацію визначено'}
-                    {gpsStatus === 'failed' && '❌ Не вдалося отримати GPS'}
+                    {gpsStatus === 'idle' && '📍 Визначити моє місто'}
+                    {gpsStatus === 'detecting' && '🔄 Пошук міста...'}
+                    {gpsStatus === 'success' && '✅ Місто визначено'}
+                    {gpsStatus === 'failed' && '❌ Не вдалося знайти місто'}
                   </button>
                   {gpsLocation && (
                     <div className="gps-details">
-                      Шир: {gpsLocation.lat.toFixed(4)}, Довг: {gpsLocation.lon.toFixed(4)}
-                      <br />
-                      <small>{gpsLocation.name}</small>
+                      🌍 {gpsLocation.name}
                     </div>
                   )}
                 </div>
