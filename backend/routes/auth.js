@@ -118,4 +118,34 @@ router.get('/me', protect, async (req, res) => {
     }
 });
 
+// @route   PUT /api/auth/location
+// @desc    Update user saved location coordinates
+// @access  Private
+router.put('/location', protect, async (req, res) => {
+    const { location } = req.body;
+    
+    try {
+        if (!location || typeof location !== 'object' || location.lat === undefined || location.lon === undefined) {
+            return res.status(400).json({ message: 'Invalid location data. Expected { lat, lon }' });
+        }
+        
+        const user = await User.findById(req.user._id);
+        if (!user) {
+            return res.status(404).json({ message: 'User not found' });
+        }
+        
+        // Encrypt the new location
+        user.location = encrypt(location);
+        await user.save();
+        
+        res.json({
+            message: 'Location updated successfully',
+            location: location
+        });
+    } catch (error) {
+        console.error('Update location error:', error);
+        res.status(500).json({ message: 'Server error' });
+    }
+});
+
 module.exports = router;

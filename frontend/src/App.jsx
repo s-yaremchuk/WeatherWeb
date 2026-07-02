@@ -24,75 +24,101 @@ const getWeatherDescription = (code) => {
   }
 };
 
+const reverseGeocode = async (lat, lon) => {
+  try {
+    const res = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=uk`);
+    if (res.ok) {
+      const data = await res.json();
+      const city = data.city || data.locality || '';
+      const country = data.countryName || '';
+      if (city && country) return `${city}, ${country}`;
+      if (city) return city;
+      return `Координати: ${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+    }
+  } catch (e) {
+    console.error('Reverse geocode error:', e);
+  }
+  return `Координати: ${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+};
+
 function App() {
   const [token, setToken] = useState(localStorage.getItem('token') || '');
   const [user, setUser] = useState(null);
   
-  // Auth state
+  // Theme state
+  const [theme, setTheme] = useState(localStorage.getItem('theme') || 'light');
+  
+  // Auth Modal State
+  const [showAuthModal, setShowAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState('login'); // 'login' or 'register'
   const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [gpsLocation, setGpsLocation] = useState(null);
   const [gpsStatus, setGpsStatus] = useState('idle'); // 'idle', 'detecting', 'success', 'failed'
-  
-  // Weather state
-  const [userWeather, setUserWeather] = useState(null);
-  const [userCityName, setUserCityName] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResultWeather, setSearchResultWeather] = useState(null);
-  const [searchCityInfo, setSearchCityInfo] = useState('');
-  
-  // UI States
-  const [loadingWeather, setLoadingWeather] = useState(false);
-  const [searchLoading, setSearchLoading] = useState(false);
   const [authError, setAuthError] = useState('');
+  
+  // Active weather view coordinates (currently loaded)
+  const [activeCoords, setActiveCoords] = useState(null);
+  const [activeCityName, setActiveCityName] = useState('Завантаження...');
+  const [isHomeLocation, setIsHomeLocation] = useState(true);
+
+  // Weather data
+  const [weatherData, setWeatherData] = useState(null);
+  const [loadingWeather, setLoadingWeather] = useState(false);
   const [weatherError, setWeatherError] = useState('');
+  
+  // Search bar
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState('');
 
-  // 1. Get User Profile and Location on Load or Token Change
+  // 1. Theme application
+  useEffect(() => {
+    document.body.className = theme === 'dark' ? 'dark-theme' : 'light-theme';
+    localStorage.setItem('theme', theme);
+  }, [theme]);
+
+  // 2. Initial Setup: Check profile or load guest weather
   useEffect(() => {
     if (token) {
       fetchUserProfile();
     } else {
       setUser(null);
-      setUserWeather(null);
+      loadGuestWeather();
     }
   }, [token]);
 
-  // 2. Fetch User Weather once User Profile (and GPS location) is loaded
+  // 3. Load weather once active coordinates are updated
   useEffect(() => {
-    if (user) {
-      if (user.location && user.location.lat !== undefined) {
-        fetchWeatherForUser(user.location.lat, user.location.lon);
-      } else {
-        // Fallback if no GPS coordinates are registered
-        fetchWeatherForUser(50.45, 30.52, 'Київ (за замовчуванням)');
-      }
+    if (activeCoords) {
+      fetchWeather(activeCoords.lat, activeCoords.lon);
     }
-  }, [user]);
+  }, [activeCoords]);
 
-  // Request GPS during registration selection
-  const detectGpsLocation = () => {
-    if (!navigator.geolocation) {
-      setGpsStatus('failed');
-      setAuthError('Геолокація не підтримується цим браузером.');
-      return;
+  const loadGuestWeather = () => {
+    // Request guest GPS coordinates
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        async (position) => {
+          const lat = position.coords.latitude;
+          const lon = position.coords.longitude;
+          const name = await reverseGeocode(lat, lon);
+          setActiveCityName(name);
+          setActiveCoords({ lat, lon });
+          setIsHomeLocation(true);
+        },
+        async (err) => {
+          console.log('Guest GPS permission denied/failed, falling back to Kyiv.');
+          setActiveCityName('Київ, Україна');
+          setActiveCoords({ lat: 50.45, lon: 30.52 });
+          setIsHomeLocation(true);
+        }
+      );
+    } else {
+      setActiveCityName('Київ, Україна');
+      setActiveCoords({ lat: 50.45, lon: 30.52 });
+      setIsHomeLocation(true);
     }
-    
-    setGpsStatus('detecting');
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const { latitude, longitude } = position.coords;
-        setGpsLocation({ lat: latitude, lon: longitude });
-        setGpsStatus('success');
-      },
-      (error) => {
-        console.error('GPS detection error:', error);
-        setGpsStatus('failed');
-        setAuthError('Не вдалося отримати GPS-координати. Перевірте дозволи.');
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
   };
 
   const fetchUserProfile = async () => {
@@ -105,12 +131,41 @@ function App() {
       if (response.ok) {
         const data = await response.json();
         setUser(data);
+        
+        // Use user's saved location, otherwise fall back to browser GPS or Kyiv
+        if (data.location && data.location.lat !== undefined) {
+          setActiveCityName(data.location.name || 'Ваша основна локація');
+          setActiveCoords({ lat: data.location.lat, lon: data.location.lon });
+          setIsHomeLocation(true);
+        } else {
+          // If logged in user doesn't have a saved location, load default browser coordinates
+          loadGuestWeather();
+        }
       } else {
-        // Token expired or invalid
         handleLogout();
       }
     } catch (err) {
       console.error('Fetch profile error:', err);
+      handleLogout();
+    }
+  };
+
+  const fetchWeather = async (lat, lon) => {
+    setLoadingWeather(true);
+    setWeatherError('');
+    try {
+      const weatherRes = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto`);
+      if (weatherRes.ok) {
+        const data = await weatherRes.json();
+        setWeatherData(data);
+      } else {
+        setWeatherError('Не вдалося отримати дані про погоду.');
+      }
+    } catch (err) {
+      console.error('Weather fetch error:', err);
+      setWeatherError('Помилка з\'єднання з сервером погоди.');
+    } finally {
+      setLoadingWeather(false);
     }
   };
 
@@ -148,6 +203,7 @@ function App() {
         setPasswordInput('');
         setGpsLocation(null);
         setGpsStatus('idle');
+        setShowAuthModal(false);
       } else {
         setAuthError(data.message || 'Помилка авторизації.');
       }
@@ -161,49 +217,12 @@ function App() {
     localStorage.removeItem('token');
     setToken('');
     setUser(null);
-    setUserWeather(null);
-    setSearchResultWeather(null);
     setSearchQuery('');
+    loadGuestWeather();
   };
 
-  // Fetch weather data from Open-Meteo
-  const fetchWeatherForUser = async (lat, lon, label = '') => {
-    setLoadingWeather(true);
-    setWeatherError('');
-    try {
-      // 1. Resolve city name using reverse geocoding (Open-Meteo Geocoding is search only,
-      // so we use a free reverse geocoding API or simple message)
-      if (label) {
-        setUserCityName(label);
-      } else {
-        // Try to get a city name from open bigdatacloud or similar free API
-        try {
-          const geoRes = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=uk`);
-          if (geoRes.ok) {
-            const geoData = await geoRes.json();
-            setUserCityName(`${geoData.city || geoData.locality || 'Ваша локація'}, ${geoData.countryName || ''}`);
-          } else {
-            setUserCityName(`Координати: ${lat.toFixed(2)}, ${lon.toFixed(2)}`);
-          }
-        } catch {
-          setUserCityName(`Координати: ${lat.toFixed(2)}, ${lon.toFixed(2)}`);
-        }
-      }
-
-      // 2. Fetch Weather
-      const weatherRes = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto`);
-      if (weatherRes.ok) {
-        const weatherData = await weatherRes.json();
-        setUserWeather(weatherData);
-      } else {
-        setWeatherError('Не вдалося отримати дані про погоду.');
-      }
-    } catch (err) {
-      console.error('Weather fetch error:', err);
-      setWeatherError('Помилка з\'єднання з сервером погоди.');
-    } finally {
-      setLoadingWeather(false);
-    }
+  const toggleTheme = () => {
+    setTheme(theme === 'light' ? 'dark' : 'light');
   };
 
   // Search weather for any city
@@ -213,10 +232,9 @@ function App() {
 
     setSearchLoading(true);
     setSearchError('');
-    setSearchResultWeather(null);
 
     try {
-      // 1. Geocode city name
+      // 1. Geocode
       const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(searchQuery)}&count=1&language=uk&format=json`);
       if (!geoRes.ok) {
         setSearchError('Помилка пошуку локації.');
@@ -232,16 +250,21 @@ function App() {
       }
 
       const city = geoData.results[0];
-      setSearchCityInfo(`${city.name}, ${city.country || ''}`);
-
-      // 2. Fetch weather for searched coordinates
-      const weatherRes = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${city.latitude}&longitude=${city.longitude}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto`);
-      if (weatherRes.ok) {
-        const data = await weatherRes.json();
-        setSearchResultWeather(data);
+      const cityNameResolved = `${city.name}, ${city.country || ''}`;
+      
+      // Update displayed weather to the searched city
+      setActiveCityName(cityNameResolved);
+      setActiveCoords({ lat: city.latitude, lon: city.longitude });
+      
+      // Determine if this searched city is the user's home location
+      if (user && user.location) {
+        const isLatClose = Math.abs(user.location.lat - city.latitude) < 0.01;
+        const isLonClose = Math.abs(user.location.lon - city.longitude) < 0.01;
+        setIsHomeLocation(isLatClose && isLonClose);
       } else {
-        setSearchError('Не вдалося отримати погоду для знайденого міста.');
+        setIsHomeLocation(false);
       }
+      setSearchQuery('');
     } catch (err) {
       console.error('Search error:', err);
       setSearchError('Помилка при пошуку.');
@@ -250,30 +273,281 @@ function App() {
     }
   };
 
+  // Update user's saved location coordinates in backend
+  const handleSaveAsHome = async () => {
+    if (!token || !user || !activeCoords) return;
+    
+    try {
+      const response = await fetch(`${BACKEND_URL}/auth/location`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          location: {
+            lat: activeCoords.lat,
+            lon: activeCoords.lon,
+            name: activeCityName
+          }
+        })
+      });
+      
+      if (response.ok) {
+        setUser(prev => ({
+          ...prev,
+          location: {
+            lat: activeCoords.lat,
+            lon: activeCoords.lon,
+            name: activeCityName
+          }
+        }));
+        setIsHomeLocation(true);
+      } else {
+        const errData = await response.json();
+        alert(errData.message || 'Не вдалося оновити основну локацію.');
+      }
+    } catch (err) {
+      console.error('Update location error:', err);
+      alert('Помилка зв\'язку з сервером.');
+    }
+  };
+
+  const handleGoToHomeLocation = () => {
+    if (user && user.location) {
+      setActiveCityName(user.location.name || 'Ваша основна локація');
+      setActiveCoords({ lat: user.location.lat, lon: user.location.lon });
+      setIsHomeLocation(true);
+    } else {
+      loadGuestWeather();
+    }
+  };
+
+  const detectGpsLocation = () => {
+    if (!navigator.geolocation) {
+      setGpsStatus('failed');
+      setAuthError('Геолокація не підтримується цим браузером.');
+      return;
+    }
+    
+    setGpsStatus('detecting');
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        const { latitude, longitude } = position.coords;
+        const name = await reverseGeocode(latitude, longitude);
+        setGpsLocation({ lat: latitude, lon: longitude, name });
+        setGpsStatus('success');
+      },
+      (error) => {
+        console.error('GPS detection error:', error);
+        setGpsStatus('failed');
+        setAuthError('Не вдалося отримати GPS-координати. Перевірте дозволи.');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
   return (
     <div className="app-container">
-      <div className="background-glow"></div>
-      
+      {/* Header */}
       <header className="app-header">
-        <div className="logo">
+        <div className="logo" onClick={handleGoToHomeLocation} style={{ cursor: 'pointer' }}>
           <span className="logo-icon">🌤️</span>
           <h1>Weather<span className="accent">Web</span></h1>
         </div>
-        {token && user && (
-          <div className="user-profile">
-            <span className="user-name">Привіт, <strong>{user.username}</strong></span>
-            <button onClick={handleLogout} className="btn-logout">Вийти</button>
-          </div>
-        )}
+        
+        <div className="header-actions">
+          {/* Theme Toggle Button */}
+          <button onClick={toggleTheme} className="btn-theme-toggle" title="Перемкнути тему">
+            {theme === 'light' ? '🌙' : '☀️'}
+          </button>
+          
+          {token && user ? (
+            <div className="user-profile">
+              <span className="user-name">Користувач: <strong>{user.username}</strong></span>
+              <button onClick={handleLogout} className="btn-logout">Вийти</button>
+            </div>
+          ) : (
+            <button onClick={() => { setShowAuthModal(true); setAuthError(''); }} className="btn-login-open">
+              🔑 Увійти
+            </button>
+          )}
+        </div>
       </header>
 
+      {/* Relocated Search Section at the Top */}
+      <section className="top-search-section border-panel">
+        <form onSubmit={handleSearch} className="search-form">
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Введіть назву міста для пошуку (наприклад: Лондон)..."
+            required
+          />
+          <button type="submit" className="btn-search" disabled={searchLoading}>
+            {searchLoading ? 'Пошук...' : 'Пошук'}
+          </button>
+        </form>
+        {searchError && <div className="error-message search-err">{searchError}</div>}
+      </section>
+
+      {/* Main Content Area */}
       <main className="main-content">
-        {!token ? (
-          /* Authentication Card */
-          <div className="auth-card glass-panel">
+        <div className="dashboard-grid single-card-layout">
+          
+          {/* Central Weather Card */}
+          <section className="weather-section border-panel">
+            <div className="section-header">
+              <div className="title-area">
+                <h2>📍 {activeCityName}</h2>
+                <div className="location-badges">
+                  {user && user.location && (
+                    <span className={`badge ${isHomeLocation ? 'home-active' : 'home-inactive'}`}>
+                      {isHomeLocation ? '🏠 Основна локація' : '🔍 Перегляд пошуку'}
+                    </span>
+                  )}
+                  {!user && (
+                    <span className="badge guest-badge">👤 Гостьовий перегляд</span>
+                  )}
+                </div>
+              </div>
+              
+              <div className="header-buttons">
+                {/* Save Location Button (visible to logged-in users looking at a searched city) */}
+                {user && !isHomeLocation && (
+                  <button 
+                    onClick={handleSaveAsHome}
+                    className="btn-save-location"
+                    title="Зберегти це місто як основне"
+                  >
+                    📌 Зберегти як основну
+                  </button>
+                )}
+                
+                {/* Back to Home Button (visible when not looking at home coordinates) */}
+                {!isHomeLocation && (
+                  <button 
+                    onClick={handleGoToHomeLocation} 
+                    className="btn-go-home"
+                    title="Повернутися до моєї локації"
+                  >
+                    🏠 Додому
+                  </button>
+                )}
+                
+                <button 
+                  onClick={() => fetchWeather(activeCoords.lat, activeCoords.lon)}
+                  className="btn-refresh"
+                  disabled={loadingWeather || !activeCoords}
+                  title="Оновити погоду"
+                >
+                  {loadingWeather ? '🔄' : '🔁'}
+                </button>
+              </div>
+            </div>
+
+            {loadingWeather && <div className="spinner">Отримання свіжих даних про погоду...</div>}
+            {weatherError && <div className="error-message">{weatherError}</div>}
+
+            {weatherData && !loadingWeather && (
+              <div className="weather-display">
+                <div className="weather-main">
+                  <span className="weather-big-icon">
+                    {getWeatherDescription(weatherData.current.weather_code).icon}
+                  </span>
+                  <div className="temperature-container">
+                    <span className="temp-val">{Math.round(weatherData.current.temperature_2m)}°C</span>
+                    <span className="weather-desc">
+                      {getWeatherDescription(weatherData.current.weather_code).text}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="weather-details-grid">
+                  <div className="detail-item">
+                    <span className="detail-label">Відчувається як</span>
+                    <span className="detail-value">{Math.round(weatherData.current.apparent_temperature)}°C</span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Вологість</span>
+                    <span className="detail-value">{weatherData.current.relative_humidity_2m}%</span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Вітер</span>
+                    <span className="detail-value">{weatherData.current.wind_speed_10m} км/год</span>
+                  </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Опади</span>
+                    <span className="detail-value">{weatherData.current.precipitation} мм</span>
+                  </div>
+                </div>
+
+                {/* Hourly Forecast */}
+                <div className="forecast-container">
+                  <h4>Погодинний прогноз (найближчі 6 годин)</h4>
+                  <div className="hourly-list">
+                    {weatherData.hourly.time.slice(0, 6).map((time, idx) => {
+                      const date = new Date(time);
+                      const hour = date.getHours().toString().padStart(2, '0') + ':00';
+                      const code = weatherData.hourly.weather_code[idx];
+                      const temp = Math.round(weatherData.hourly.temperature_2m[idx]);
+                      return (
+                        <div key={idx} className="hourly-item">
+                          <span className="hour">{hour}</span>
+                          <span className="hour-icon">{getWeatherDescription(code).icon}</span>
+                          <span className="hour-temp">{temp}°C</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Daily Forecast */}
+                <div className="forecast-container">
+                  <h4>Прогноз на 5 днів</h4>
+                  <div className="daily-list">
+                    {weatherData.daily.time.slice(0, 5).map((day, idx) => {
+                      const date = new Date(day);
+                      const weekday = date.toLocaleDateString('uk-UA', { weekday: 'short' });
+                      const dateString = date.toLocaleDateString('uk-UA', { day: 'numeric', month: 'short' });
+                      const code = weatherData.daily.weather_code[idx];
+                      const min = Math.round(weatherData.daily.temperature_2m_min[idx]);
+                      const max = Math.round(weatherData.daily.temperature_2m_max[idx]);
+                      return (
+                        <div key={idx} className="daily-item">
+                          <div className="daily-date">
+                            <span className="day-name">{weekday}</span>
+                            <span className="day-date">{dateString}</span>
+                          </div>
+                          <span className="daily-icon">{getWeatherDescription(code).icon}</span>
+                          <span className="daily-desc">{getWeatherDescription(code).text}</span>
+                          <div className="daily-temps">
+                            <span className="min">{min}°</span>
+                            <span className="temp-bar"></span>
+                            <span className="max">{max}°</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+              </div>
+            )}
+          </section>
+
+        </div>
+      </main>
+
+      {/* Auth Modal overlay */}
+      {showAuthModal && (
+        <div className="modal-overlay" onClick={() => setShowAuthModal(false)}>
+          <div className="auth-modal border-panel" onClick={(e) => e.stopPropagation()}>
+            <button className="btn-modal-close" onClick={() => setShowAuthModal(false)}>✕</button>
             <h2>{authMode === 'login' ? 'Вхід у систему' : 'Реєстрація'}</h2>
             <p className="auth-subtitle">
-              {authMode === 'login' ? 'Увійдіть, щоб переглянути погоду за вашою локацією' : 'Створіть акаунт та поділіться GPS координатами'}
+              {authMode === 'login' ? 'Увійдіть, щоб синхронізувати вашу основну локацію' : 'Створіть акаунт та закріпіть вашу локацію'}
             </p>
 
             <form onSubmit={handleAuth} className="auth-form">
@@ -284,7 +558,7 @@ function App() {
                   id="username"
                   value={usernameInput}
                   onChange={(e) => setUsernameInput(e.target.value)}
-                  placeholder="Введіть ваш логін"
+                  placeholder="Введіть логін"
                   required
                 />
               </div>
@@ -296,7 +570,7 @@ function App() {
                   id="password"
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Введіть ваш пароль"
+                  placeholder="Введіть пароль"
                   required
                 />
               </div>
@@ -308,14 +582,16 @@ function App() {
                     onClick={detectGpsLocation}
                     className={`btn-gps ${gpsStatus}`}
                   >
-                    {gpsStatus === 'idle' && '📍 Додати мою GPS локацію'}
+                    {gpsStatus === 'idle' && '📍 Визначити мою GPS локацію'}
                     {gpsStatus === 'detecting' && '🔄 Визначення координат...'}
-                    {gpsStatus === 'success' && '✅ Локацію зафіксовано'}
+                    {gpsStatus === 'success' && '✅ Локацію визначено'}
                     {gpsStatus === 'failed' && '❌ Не вдалося отримати GPS'}
                   </button>
                   {gpsLocation && (
                     <div className="gps-details">
                       Шир: {gpsLocation.lat.toFixed(4)}, Довг: {gpsLocation.lon.toFixed(4)}
+                      <br />
+                      <small>{gpsLocation.name}</small>
                     </div>
                   )}
                 </div>
@@ -338,208 +614,16 @@ function App() {
                 }}
                 className="btn-toggle"
               >
-                {authMode === 'login' ? 'Створити акаунт' : 'Увійти'}
+                {authMode === 'login' ? 'Зареєструватися' : 'Увійти'}
               </button>
             </div>
           </div>
-        ) : (
-          /* Main Dashboard */
-          <div className="dashboard-grid">
-            
-            {/* Left/Top: Primary Weather Card (User's GPS location) */}
-            <section className="weather-section glass-panel">
-              <div className="section-header">
-                <h2>📍 Погода за вашим місцезнаходженням</h2>
-                <button 
-                  onClick={() => fetchWeatherForUser(user.location?.lat || 50.45, user.location?.lon || 30.52, user.location ? '' : 'Київ')}
-                  className="btn-refresh"
-                  disabled={loadingWeather}
-                >
-                  {loadingWeather ? '🔄' : '🔁'}
-                </button>
-              </div>
+        </div>
+      )}
 
-              {loadingWeather && <div className="spinner">Завантаження даних погоди...</div>}
-              {weatherError && <div className="error-message">{weatherError}</div>}
-
-              {userWeather && !loadingWeather && (
-                <div className="weather-display">
-                  <div className="city-info">
-                    <h3>{userCityName}</h3>
-                    <span className="gps-tag">
-                      {user.location ? 'GPS Локація активована' : 'Використовується Київ за замовчуванням'}
-                    </span>
-                  </div>
-
-                  <div className="weather-main">
-                    <span className="weather-big-icon">
-                      {getWeatherDescription(userWeather.current.weather_code).icon}
-                    </span>
-                    <div className="temperature-container">
-                      <span className="temp-val">{Math.round(userWeather.current.temperature_2m)}°C</span>
-                      <span className="weather-desc">
-                        {getWeatherDescription(userWeather.current.weather_code).text}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="weather-details-grid">
-                    <div className="detail-item">
-                      <span className="detail-label">Відчувається як</span>
-                      <span className="detail-value">{Math.round(userWeather.current.apparent_temperature)}°C</span>
-                    </div>
-                    <div className="detail-item">
-                      <span className="detail-label">Вологість</span>
-                      <span className="detail-value">{userWeather.current.relative_humidity_2m}%</span>
-                    </div>
-                    <div className="detail-item">
-                      <span className="detail-label">Вітер</span>
-                      <span className="detail-value">{userWeather.current.wind_speed_10m} км/год</span>
-                    </div>
-                    <div className="detail-item">
-                      <span className="detail-label">Опади</span>
-                      <span className="detail-value">{userWeather.current.precipitation} мм</span>
-                    </div>
-                  </div>
-
-                  {/* Hourly Forecast */}
-                  <div className="forecast-container">
-                    <h4>Погодинний прогноз (наступні 6 годин)</h4>
-                    <div className="hourly-list">
-                      {userWeather.hourly.time.slice(0, 6).map((time, idx) => {
-                        const date = new Date(time);
-                        const hour = date.getHours().toString().padStart(2, '0') + ':00';
-                        const code = userWeather.hourly.weather_code[idx];
-                        const temp = Math.round(userWeather.hourly.temperature_2m[idx]);
-                        return (
-                          <div key={idx} className="hourly-item">
-                            <span className="hour">{hour}</span>
-                            <span className="hour-icon">{getWeatherDescription(code).icon}</span>
-                            <span className="hour-temp">{temp}°C</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Daily Forecast */}
-                  <div className="forecast-container">
-                    <h4>Прогноз на 5 днів</h4>
-                    <div className="daily-list">
-                      {userWeather.daily.time.slice(0, 5).map((day, idx) => {
-                        const date = new Date(day);
-                        const weekday = date.toLocaleDateString('uk-UA', { weekday: 'short' });
-                        const dateString = date.toLocaleDateString('uk-UA', { day: 'numeric', month: 'short' });
-                        const code = userWeather.daily.weather_code[idx];
-                        const min = Math.round(userWeather.daily.temperature_2m_min[idx]);
-                        const max = Math.round(userWeather.daily.temperature_2m_max[idx]);
-                        return (
-                          <div key={idx} className="daily-item">
-                            <div className="daily-date">
-                              <span className="day-name">{weekday}</span>
-                              <span className="day-date">{dateString}</span>
-                            </div>
-                            <span className="daily-icon">{getWeatherDescription(code).icon}</span>
-                            <span className="daily-desc">{getWeatherDescription(code).text}</span>
-                            <div className="daily-temps">
-                              <span className="min">{min}°</span>
-                              <span className="temp-bar"></span>
-                              <span className="max">{max}°</span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                </div>
-              )}
-            </section>
-
-            {/* Right/Bottom: Manual City Search */}
-            <section className="search-section glass-panel">
-              <h2>🔍 Пошук погоди в інших містах</h2>
-              <form onSubmit={handleSearch} className="search-form">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Введіть назву міста (наприклад: Лондон)"
-                  required
-                />
-                <button type="submit" className="btn-search" disabled={searchLoading}>
-                  {searchLoading ? 'Пошук...' : 'Шукати'}
-                </button>
-              </form>
-
-              {searchError && <div className="error-message search-err">{searchError}</div>}
-              {searchLoading && <div className="spinner">Отримання координат та погоди...</div>}
-
-              {searchResultWeather && !searchLoading && (
-                <div className="search-result">
-                  <div className="city-info">
-                    <h3>{searchCityInfo}</h3>
-                  </div>
-
-                  <div className="weather-main-search">
-                    <span className="weather-big-icon">
-                      {getWeatherDescription(searchResultWeather.current.weather_code).icon}
-                    </span>
-                    <div className="temp-search-info">
-                      <span className="temp-val">{Math.round(searchResultWeather.current.temperature_2m)}°C</span>
-                      <span className="weather-desc">
-                        {getWeatherDescription(searchResultWeather.current.weather_code).text}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="weather-details-grid compact">
-                    <div className="detail-item">
-                      <span className="detail-label">Відчувається як</span>
-                      <span className="detail-value">{Math.round(searchResultWeather.current.apparent_temperature)}°C</span>
-                    </div>
-                    <div className="detail-item">
-                      <span className="detail-label">Вологість</span>
-                      <span className="detail-value">{searchResultWeather.current.relative_humidity_2m}%</span>
-                    </div>
-                    <div className="detail-item">
-                      <span className="detail-label">Вітер</span>
-                      <span className="detail-value">{searchResultWeather.current.wind_speed_10m} км/год</span>
-                    </div>
-                  </div>
-                  
-                  {/* Daily forecast for searched city */}
-                  <div className="forecast-container compact">
-                    <h4>Прогноз на 3 дні</h4>
-                    <div className="daily-list">
-                      {searchResultWeather.daily.time.slice(0, 3).map((day, idx) => {
-                        const date = new Date(day);
-                        const weekday = date.toLocaleDateString('uk-UA', { weekday: 'short' });
-                        const code = searchResultWeather.daily.weather_code[idx];
-                        const min = Math.round(searchResultWeather.daily.temperature_2m_min[idx]);
-                        const max = Math.round(searchResultWeather.daily.temperature_2m_max[idx]);
-                        return (
-                          <div key={idx} className="daily-item">
-                            <span className="day-name">{weekday}</span>
-                            <span className="daily-icon">{getWeatherDescription(code).icon}</span>
-                            <span className="daily-temps">
-                              {min}° / {max}°
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </section>
-
-          </div>
-        )}
-      </main>
-
+      {/* Footer */}
       <footer className="app-footer">
-        <p>© 2026 WeatherWeb Pet Project. Побудовано на MERN стаку з шифруванням GPS даних.</p>
+        <p>© 2026 WeatherWeb Pet Project. Безкоштовний прогноз без реєстрації з MERN синхронізацією.</p>
       </footer>
     </div>
   );
