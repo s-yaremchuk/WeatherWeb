@@ -423,6 +423,12 @@ function App() {
   // Extract clean city name from user location (e.g. "Київ, Україна" -> "Київ")
   const getCleanHomeCityName = () => {
     if (!user || !user.location) return 'Київ';
+    if (!user.location.name) {
+      if (user.location.lat !== undefined && user.location.lon !== undefined) {
+        return `Координати: ${user.location.lat.toFixed(2)}, ${user.location.lon.toFixed(2)}`;
+      }
+      return 'Київ';
+    }
     return user.location.name.split(',')[0].trim();
   };
 
