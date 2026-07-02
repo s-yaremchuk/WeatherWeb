@@ -19,10 +19,12 @@
   --color-success: #10b981;
   --color-danger: #ef4444;
   
-  --badge-guest-bg: #f1f5f9;
-  --badge-guest-text: #475569;
   --badge-home-bg: #dbeafe;
   --badge-home-text: #1e40af;
+  
+  --item-hover-bg: #f1f5f9;
+  --item-active-bg: #e0e7ff;
+  --item-active-border: #4f46e5;
   
   --radius-sm: 8px;
   --radius-md: 16px;
@@ -47,10 +49,12 @@ body.dark-theme {
   --color-accent: #06b6d4;
   --color-accent-hover: #0891b2;
   
-  --badge-guest-bg: #334155;
-  --badge-guest-text: #cbd5e1;
   --badge-home-bg: #1e3a8a;
   --badge-home-text: #93c5fd;
+  
+  --item-hover-bg: #334155;
+  --item-active-bg: #1e293b;
+  --item-active-border: #6366f1;
   
   --shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2), 0 2px 4px -1px rgba(0, 0, 0, 0.1);
   --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.4), 0 4px 6px -2px rgba(0, 0, 0, 0.2);
@@ -194,9 +198,10 @@ body {
   transition: background-color 0.25s, border-color 0.25s, box-shadow 0.25s;
 }
 
-/* Centered Top Search Section */
+/* Centered Top Search Section (position relative for autocomplete) */
 .top-search-section {
   margin: 1.5rem 0 1rem;
+  position: relative;
 }
 
 .search-form {
@@ -237,6 +242,38 @@ body {
 
 .btn-search:hover {
   background: var(--color-accent-hover);
+}
+
+/* Autocomplete Dropdown List */
+.suggestions-dropdown {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  width: 100%;
+  padding: 0.5rem 0;
+  z-index: 50;
+  list-style: none;
+  max-height: 250px;
+  overflow-y: auto;
+}
+
+.suggestion-item {
+  padding: 0.75rem 1.25rem;
+  cursor: pointer;
+  font-size: 0.95rem;
+  color: var(--text-main);
+  transition: background-color 0.2s;
+  text-align: left;
+}
+
+.suggestion-item:hover {
+  background-color: var(--item-hover-bg);
+}
+
+.suggestion-item .admin-sub {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-left: 0.25rem;
 }
 
 /* Main Display */
@@ -291,11 +328,6 @@ body {
 }
 
 .badge.home-inactive {
-  background: var(--badge-guest-bg);
-  color: var(--badge-guest-text);
-}
-
-.badge.guest-badge {
   background: var(--badge-guest-bg);
   color: var(--badge-guest-text);
 }
@@ -461,6 +493,7 @@ body {
   gap: 0.5rem;
 }
 
+/* Clickable day rows and Active day states */
 .daily-item {
   display: flex;
   align-items: center;
@@ -469,12 +502,33 @@ body {
   background: var(--body-bg);
   border: 1px solid var(--panel-border);
   border-radius: var(--radius-sm);
+  transition: all 0.2s ease;
+}
+
+.daily-item.clickable {
+  cursor: pointer;
+}
+
+.daily-item.clickable:hover {
+  background-color: var(--item-hover-bg);
+  border-color: var(--text-muted);
+}
+
+.daily-item.active {
+  background-color: var(--item-active-bg);
+  border-color: var(--item-active-border);
+}
+
+body.dark-theme .daily-item.active {
+  background-color: var(--item-active-bg);
+  border-color: var(--item-active-border);
 }
 
 .daily-date {
   display: flex;
   flex-direction: column;
   width: 75px;
+  text-align: left;
 }
 
 .day-name {
@@ -495,6 +549,7 @@ body {
   font-size: 0.85rem;
   color: var(--text-muted);
   width: 120px;
+  text-align: left;
 }
 
 .daily-temps {
@@ -517,6 +572,13 @@ body {
   background: var(--color-accent);
   border-radius: 2px;
   min-width: 25px;
+}
+
+/* Selected daily detailed forecast section */
+.selected-day-forecast {
+  border-top: 1px dashed var(--panel-border);
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
 }
 
 /* Modals */

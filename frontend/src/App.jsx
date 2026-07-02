@@ -66,9 +66,12 @@ function App() {
   const [weatherData, setWeatherData] = useState(null);
   const [loadingWeather, setLoadingWeather] = useState(false);
   const [weatherError, setWeatherError] = useState('');
+  const [selectedDayIndex, setSelectedDayIndex] = useState(0); // 0 (Today) to 4 (in a 5-day forecast)
   
-  // Search bar
+  // Search bar & Autocomplete suggestions
   const [searchQuery, setSearchQuery] = useState('');
+  const [suggestions, setSuggestions] = useState([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState('');
 
@@ -92,11 +95,51 @@ function App() {
   useEffect(() => {
     if (activeCoords) {
       fetchWeather(activeCoords.lat, activeCoords.lon);
+      setSelectedDayIndex(0); // reset selected forecast day to today
     }
   }, [activeCoords]);
 
+  // 4. Autocomplete search logic with debouncing
+  useEffect(() => {
+    if (searchQuery.trim().length < 2) {
+      setSuggestions([]);
+      setShowSuggestions(false);
+      return;
+    }
+
+    const delayDebounceFn = setTimeout(async () => {
+      try {
+        const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(searchQuery)}&count=5&language=uk&format=json`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.results) {
+            setSuggestions(data.results);
+            setShowSuggestions(true);
+          } else {
+            setSuggestions([]);
+            setShowSuggestions(false);
+          }
+        }
+      } catch (err) {
+        console.error('Autocomplete fetch error:', err);
+      }
+    }, 300);
+
+    return () => clearTimeout(delayDebounceFn);
+  }, [searchQuery]);
+
+  // 5. Close suggestions dropdown when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (!e.target.closest('.top-search-section')) {
+        setShowSuggestions(false);
+      }
+    };
+    document.addEventListener('click', handleClickOutside);
+    return () => document.removeEventListener('click', handleClickOutside);
+  }, []);
+
   const loadGuestWeather = () => {
-    // Request guest GPS coordinates
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         async (position) => {
@@ -132,13 +175,11 @@ function App() {
         const data = await response.json();
         setUser(data);
         
-        // Use user's saved location, otherwise fall back to browser GPS or Kyiv
         if (data.location && data.location.lat !== undefined) {
           setActiveCityName(data.location.name || 'Ваша основна локація');
           setActiveCoords({ lat: data.location.lat, lon: data.location.lon });
           setIsHomeLocation(true);
         } else {
-          // If logged in user doesn't have a saved location, load default browser coordinates
           loadGuestWeather();
         }
       } else {
@@ -218,6 +259,8 @@ function App() {
     setToken('');
     setUser(null);
     setSearchQuery('');
+    setSuggestions([]);
+    setShowSuggestions(false);
     loadGuestWeather();
   };
 
@@ -225,8 +268,8 @@ function App() {
     setTheme(theme === 'light' ? 'dark' : 'light');
   };
 
-  // Search weather for any city
-  const handleSearch = async (e) => {
+  // Trigger search on manual form submit
+  const handleSearchSubmit = async (e) => {
     e.preventDefault();
     if (!searchQuery.trim()) return;
 
@@ -234,7 +277,6 @@ function App() {
     setSearchError('');
 
     try {
-      // 1. Geocode
       const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(searchQuery)}&count=1&language=uk&format=json`);
       if (!geoRes.ok) {
         setSearchError('Помилка пошуку локації.');
@@ -250,27 +292,31 @@ function App() {
       }
 
       const city = geoData.results[0];
-      const cityNameResolved = `${city.name}, ${city.country || ''}`;
-      
-      // Update displayed weather to the searched city
-      setActiveCityName(cityNameResolved);
-      setActiveCoords({ lat: city.latitude, lon: city.longitude });
-      
-      // Determine if this searched city is the user's home location
-      if (user && user.location) {
-        const isLatClose = Math.abs(user.location.lat - city.latitude) < 0.01;
-        const isLonClose = Math.abs(user.location.lon - city.longitude) < 0.01;
-        setIsHomeLocation(isLatClose && isLonClose);
-      } else {
-        setIsHomeLocation(false);
-      }
-      setSearchQuery('');
+      handleSelectSuggestion(city);
     } catch (err) {
       console.error('Search error:', err);
       setSearchError('Помилка при пошуку.');
-    } finally {
       setSearchLoading(false);
     }
+  };
+
+  const handleSelectSuggestion = (city) => {
+    const cityNameResolved = `${city.name}, ${city.country || ''}`;
+    
+    setActiveCityName(cityNameResolved);
+    setActiveCoords({ lat: city.latitude, lon: city.longitude });
+    
+    if (user && user.location) {
+      const isLatClose = Math.abs(user.location.lat - city.latitude) < 0.01;
+      const isLonClose = Math.abs(user.location.lon - city.longitude) < 0.01;
+      setIsHomeLocation(isLatClose && isLonClose);
+    } else {
+      setIsHomeLocation(false);
+    }
+    
+    setSearchQuery('');
+    setSuggestions([]);
+    setShowSuggestions(false);
   };
 
   // Update user's saved location coordinates in backend
@@ -347,6 +393,39 @@ function App() {
     );
   };
 
+  // Helper: Slice hourly array into 24 items representing the selected day index
+  const getHourlyDataForSelectedDay = () => {
+    if (!weatherData || !weatherData.hourly) return [];
+    
+    const startIndex = selectedDayIndex * 24;
+    const endIndex = startIndex + 24;
+    
+    const times = weatherData.hourly.time.slice(startIndex, endIndex);
+    const temps = weatherData.hourly.temperature_2m.slice(startIndex, endIndex);
+    const codes = weatherData.hourly.weather_code.slice(startIndex, endIndex);
+    
+    return times.map((time, idx) => ({
+      time,
+      temp: temps[idx],
+      code: codes[idx]
+    }));
+  };
+
+  const getSelectedDayLabel = () => {
+    if (!weatherData || !weatherData.daily) return '';
+    const day = weatherData.daily.time[selectedDayIndex];
+    const date = new Date(day);
+    const weekday = date.toLocaleDateString('uk-UA', { weekday: 'long' });
+    const dateString = date.toLocaleDateString('uk-UA', { day: 'numeric', month: 'long' });
+    return `${weekday}, ${dateString}`;
+  };
+
+  // Extract clean city name from user location (e.g. "Київ, Україна" -> "Київ")
+  const getCleanHomeCityName = () => {
+    if (!user || !user.location) return 'Київ';
+    return user.location.name.split(',')[0].trim();
+  };
+
   return (
     <div className="app-container">
       {/* Header */}
@@ -357,14 +436,15 @@ function App() {
         </div>
         
         <div className="header-actions">
-          {/* Theme Toggle Button */}
           <button onClick={toggleTheme} className="btn-theme-toggle" title="Перемкнути тему">
             {theme === 'light' ? '🌙' : '☀️'}
           </button>
           
           {token && user ? (
             <div className="user-profile">
-              <span className="user-name">Користувач: <strong>{user.username}</strong></span>
+              <span className="user-name">
+                Користувач: <strong>{user.username}</strong> | 🏠 <strong>{getCleanHomeCityName()}</strong>
+              </span>
               <button onClick={handleLogout} className="btn-logout">Вийти</button>
             </div>
           ) : (
@@ -375,20 +455,37 @@ function App() {
         </div>
       </header>
 
-      {/* Relocated Search Section at the Top */}
+      {/* Center Search Bar with Autocomplete Suggestions */}
       <section className="top-search-section border-panel">
-        <form onSubmit={handleSearch} className="search-form">
+        <form onSubmit={handleSearchSubmit} className="search-form">
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Введіть назву міста для пошуку (наприклад: Лондон)..."
+            placeholder="Введіть назву міста (наприклад: Львів)..."
+            autoComplete="off"
             required
           />
           <button type="submit" className="btn-search" disabled={searchLoading}>
             {searchLoading ? 'Пошук...' : 'Пошук'}
           </button>
         </form>
+        
+        {/* Dropdown Auto-suggestions */}
+        {showSuggestions && suggestions.length > 0 && (
+          <ul className="suggestions-dropdown border-panel">
+            {suggestions.map((city, idx) => (
+              <li 
+                key={idx} 
+                onClick={() => handleSelectSuggestion(city)}
+                className="suggestion-item"
+              >
+                📍 {city.name}, {city.country || ''} <span className="admin-sub">{city.admin1 ? `(${city.admin1})` : ''}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        
         {searchError && <div className="error-message search-err">{searchError}</div>}
       </section>
 
@@ -404,11 +501,8 @@ function App() {
                 <div className="location-badges">
                   {user && user.location && (
                     <span className={`badge ${isHomeLocation ? 'home-active' : 'home-inactive'}`}>
-                      {isHomeLocation ? '🏠 Основна локація' : '🔍 Перегляд пошуку'}
+                      {isHomeLocation ? `🏠 Основне місто: ${getCleanHomeCityName()}` : '🔍 Перегляд пошуку'}
                     </span>
-                  )}
-                  {!user && (
-                    <span className="badge guest-badge">👤 Гостьовий перегляд</span>
                   )}
                 </div>
               </div>
@@ -421,7 +515,7 @@ function App() {
                     className="btn-save-location"
                     title="Зберегти це місто як основне"
                   >
-                    📌 Зберегти як основну
+                    📌 Зберегти як основне
                   </button>
                 )}
                 
@@ -483,29 +577,9 @@ function App() {
                   </div>
                 </div>
 
-                {/* Hourly Forecast */}
+                {/* Daily Forecast - Clickable items */}
                 <div className="forecast-container">
-                  <h4>Погодинний прогноз (найближчі 6 годин)</h4>
-                  <div className="hourly-list">
-                    {weatherData.hourly.time.slice(0, 6).map((time, idx) => {
-                      const date = new Date(time);
-                      const hour = date.getHours().toString().padStart(2, '0') + ':00';
-                      const code = weatherData.hourly.weather_code[idx];
-                      const temp = Math.round(weatherData.hourly.temperature_2m[idx]);
-                      return (
-                        <div key={idx} className="hourly-item">
-                          <span className="hour">{hour}</span>
-                          <span className="hour-icon">{getWeatherDescription(code).icon}</span>
-                          <span className="hour-temp">{temp}°C</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Daily Forecast */}
-                <div className="forecast-container">
-                  <h4>Прогноз на 5 днів</h4>
+                  <h4>Прогноз на 5 днів (натисніть на день для перегляду погодинно)</h4>
                   <div className="daily-list">
                     {weatherData.daily.time.slice(0, 5).map((day, idx) => {
                       const date = new Date(day);
@@ -514,8 +588,14 @@ function App() {
                       const code = weatherData.daily.weather_code[idx];
                       const min = Math.round(weatherData.daily.temperature_2m_min[idx]);
                       const max = Math.round(weatherData.daily.temperature_2m_max[idx]);
+                      const isSelected = selectedDayIndex === idx;
+                      
                       return (
-                        <div key={idx} className="daily-item">
+                        <div 
+                          key={idx} 
+                          className={`daily-item clickable ${isSelected ? 'active' : ''}`}
+                          onClick={() => setSelectedDayIndex(idx)}
+                        >
                           <div className="daily-date">
                             <span className="day-name">{weekday}</span>
                             <span className="day-date">{dateString}</span>
@@ -527,6 +607,24 @@ function App() {
                             <span className="temp-bar"></span>
                             <span className="max">{max}°</span>
                           </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Dynamic 24-Hour Forecast for the Selected Day */}
+                <div className="forecast-container selected-day-forecast">
+                  <h4>Погодинний прогноз на {getSelectedDayLabel()}</h4>
+                  <div className="hourly-list">
+                    {getHourlyDataForSelectedDay().map((hourInfo, idx) => {
+                      const date = new Date(hourInfo.time);
+                      const hourLabel = date.getHours().toString().padStart(2, '0') + ':00';
+                      return (
+                        <div key={idx} className="hourly-item">
+                          <span className="hour">{hourLabel}</span>
+                          <span className="hour-icon">{getWeatherDescription(hourInfo.code).icon}</span>
+                          <span className="hour-temp">{Math.round(hourInfo.temp)}°C</span>
                         </div>
                       );
                     })}
